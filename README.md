@@ -120,7 +120,7 @@ Docker files: `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`
 | Approve / reject sale **over $10,000** | | ✅ | |
 | Track approvals (who approved what) | ✅ | ✅ (view) | |
 | Check employee sales by day (receipt, customer name & phone) | ✅ | ✅ | |
-| Complete sandbox PayWay test payments (ABA Simulator) | ✅ | ✅ | |
+| Complete sandbox PayWay test payments (manager scan or ABA Simulator) | ✅ | ✅ | |
 | Track sign-ins and audit trail, filter/delete logs by date | ✅ | | |
 | View & generate reports (all staff), CSV, stock report | ✅ | ✅ (view) | |
 | Checkout, cash input, change calculation, print receipt | | | ✅ |
@@ -245,33 +245,43 @@ Cash and manual card/transfer keep working exactly as before; PayWay is only ena
    `PAID` as soon as the backend verifies the payment with PayWay, and the receipt prints normally.
 
 **Sandbox limitation:** a QR created with sandbox credentials cannot be paid by the production
-ABA Mobile app. Use the built-in **ABA Simulator** scanner (below) or ABA's official
-**ABA Simulator** iOS app (TestFlight: <https://testflight.apple.com/join/HNyq7UCm>). To accept
+ABA Mobile app. Use the built-in **Manager scan** page (below) or ABA's official
+**ABA Simulator** iOS app (TestFlight: <https://testflight.apple.com/join/HNyq7UCm>). Both ways
+pay the same QR, and each QR can be confirmed only once. To accept
 real customer payments, apply for production PayWay credentials, set
 `PAYWAY_BASE_URL=https://checkout.payway.com.kh`, and expose the webhook over public HTTPS.
 
-### Built-in ABA sandbox simulator
+### Manager scan simulator
 
-The app includes a web-based test payer so you can scan and complete a sandbox QR without ABA's
-official TestFlight app. It is deliberately limited to sandbox mode:
+The app includes a web-based test payer so a manager can scan and complete a sandbox QR without
+ABA's official TestFlight app. It is deliberately limited to sandbox mode:
 
-- It only appears for **manager** and **admin** users under **Operations → ABA Simulator**.
+- It only appears for **manager** and **admin** users under **Operations → Manager scan**.
 - It is only available when `PAYWAY_SIMULATOR_ENABLED=true` **and**
   `PAYWAY_BASE_URL` contains `sandbox`.
 - It marks the pending QR as paid in this POS, records `provider_ref=SIMULATED`, and writes a
   `PAYWAY_SIMULATED` audit entry. **No real money moves and no ABA account is charged.**
 - It disappears automatically when you switch to production PayWay credentials.
 
+**One QR, one payment.** ABA's official Simulator app and this manager page can both confirm the
+same sandbox QR. Whichever confirms first wins: the sale is marked paid once, the QR becomes
+unusable, and any later scan is refused with "This QR has already been paid."
+
 Usage:
 
 1. As an employee, create a sale and choose **Transfer (ABA QR)** on the checkout screen.
    The POS creates the PayWay payment request and displays the QR.
-2. As a manager or admin, open **Operations → ABA Simulator** on a phone (iPhone Safari works).
+2. As a manager or admin, open **Operations → Manager scan** on a phone (iPhone Safari works).
 3. Tap **Scan QR code**, allow camera access, and point the phone at the POS screen. The scanner
-   reads the KHQR (including PayWay's styled QR with a centre logo) and finds the matching pending
-   payment request.
-4. Confirm **Approve test payment**. The sale becomes `PAID`, the checkout confirms automatically,
-   the Telegram alert is sent, and the receipt can be printed.
+   reads the KHQR (including PayWay's styled QR with a centre logo), finds the matching pending
+   payment request, and approves it immediately — no extra confirmation click.
+4. The sale becomes `PAID`, the checkout confirms automatically, the Telegram alert is sent, and
+   the receipt can be printed. (The pending list is still available as a manual fallback, with a
+   review card before payment.)
+
+Alternatively, pay the same QR with ABA's official **ABA Simulator** app. The POS detects the
+verified payment by polling PayWay (and by webhook when `PAYWAY_CALLBACK_URL` is set). If that
+happens first, the manager page refuses the QR instead of paying it a second time.
 
 If Safari says the camera permission was denied, check **Settings → Safari → Camera → Allow** and
 reload the page, or open the site directly in Safari/Chrome instead of an in-app browser. You can
@@ -279,8 +289,9 @@ also tap **Upload QR photo** (take a photo of the POS screen first), type the sh
 printed under the QR (for example `S94ad12f1d1`), or pick the receipt from the pending list.
 
 The simulator never trusts a browser-supplied amount or status: the backend loads the pending
-payment from the database, checks that it is still pending and unexpired, and reuses the normal
-PayWay finalisation path. Keep it disabled in production.
+payment from the database, re-checks it with PayWay, closes the QR before recording the local
+approval, and reuses the normal PayWay finalisation path. If the QR cannot be closed at PayWay,
+the page refuses to mark it paid. Keep it disabled in production.
 
 Stock is reserved when the QR is created and restored if the QR is cancelled, declined, or expires.
 The webhook body is never trusted by itself: the backend re-checks every callback against PayWay's

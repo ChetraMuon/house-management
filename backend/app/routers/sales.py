@@ -16,7 +16,7 @@ import json
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from .. import models, payway, schemas
@@ -237,11 +237,44 @@ def _qr_response(sale: models.Sale, payment: models.Payment) -> dict:
 def _finalize_payway_sale(
     db: Session, sale: models.Sale, payment: models.Payment,
     result: dict, user: models.User,
-) -> None:
+) -> bool:
+    """Record a verified PayWay approval exactly once.
+
+    The same QR can be confirmed by two channels: ABA's official sandbox
+    simulator (webhook or status polling) and this POS's manager scan
+    simulator. Both end up here, so the sale is claimed with one atomic
+    UPDATE. The first caller finalises it; every other caller returns False
+    without deducting stock or sending a second "sale paid" alert.
+    """
     if sale.status == "PAID":
-        payment.status = "SUCCEEDED"
-        db.commit()
-        return
+        if payment.status != "SUCCEEDED":
+            payment.status = "SUCCEEDED"
+            db.commit()
+        return False
+
+    paid_at = datetime.now()
+    claimed = db.execute(
+        update(models.Sale)
+        .where(
+            models.Sale.id == sale.id,
+            # A verified PayWay approval is authoritative even if the sale
+            # was locally cancelled while the QR was live (late payment).
+            # The only state that must never run again is PAID.
+            models.Sale.status != "PAID",
+        )
+        .values(status="PAID", paid_at=paid_at)
+        .execution_options(synchronize_session="fetch")
+    ).rowcount
+
+    if not claimed:
+        # Another channel paid this QR first (or the sale is no longer
+        # payable). Never run the finalisation twice.
+        db.refresh(sale)
+        db.refresh(payment)
+        return False
+
+    sale.status = "PAID"
+    sale.paid_at = paid_at
 
     if not payment.stock_reserved:
         try:
@@ -261,10 +294,9 @@ def _finalize_payway_sale(
     payment.change_given = Decimal("0.00")
     payment.provider_ref = payway.payment_reference(result)
     payment.raw_response = json.dumps(result)[:4000]
-    sale.status = "PAID"
-    sale.paid_at = datetime.now()
     db.commit()
     _notify_sale_paid(sale, user, "ABA QR")
+    return True
 
 
 def _sync_payway_payment(

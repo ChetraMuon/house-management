@@ -137,9 +137,9 @@ export default function PaywayQr({ sale, onPaid, onPendingChange, sandbox = fals
             <div className="alert warn compact-alert">
               <Icon name="warning" size={16} />
               <span>
-                Sandbox QR: the live ABA Mobile app cannot pay this. On a phone, open
-                Operations → ABA Simulator and scan this code, or let a manager pick it
-                from the pending list.
+                Sandbox QR: the live ABA Mobile app cannot pay this. Open Operations →
+                Manager scan on a phone and scan this code, or pay it with ABA's
+                official Simulator app. Each QR can be used only once.
               </span>
             </div>
           )}
@@ -155,7 +155,7 @@ export default function PaywayQr({ sale, onPaid, onPendingChange, sandbox = fals
           <div className="qr-amount">{money(sale.total)}</div>
           <p className="small qr-hint">
             {sandbox || qr.sandbox
-              ? "Manager: scan this code from Operations → ABA Simulator."
+              ? "Manager: scan this code in Operations → Manager scan (scanning pays instantly), or pay it with ABA's Simulator app. One QR, one payment."
               : "Ask the customer to scan with ABA Mobile or any KHQR banking app."}
           </p>
 

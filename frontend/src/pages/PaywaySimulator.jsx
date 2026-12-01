@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import api, { errMsg, money } from "../api";
 import Icon from "../components/Icon.jsx";
 import PageHeader from "../components/PageHeader.jsx";
@@ -33,6 +33,7 @@ export default function PaywaySimulator() {
   const [receiptId, setReceiptId] = useState(null);
   const [lastReceipt, setLastReceipt] = useState(null);
   const [now, setNow] = useState(Date.now());
+  const scanLock = useRef(false);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -63,7 +64,9 @@ export default function PaywaySimulator() {
     setError("");
     try {
       const { data } = await api.post(`/payway-simulator/${sale.sale_id}/pay`);
-      setNotice(`${data.message} Receipt ${sale.receipt_no} is now ${data.sale_status}.`);
+      setNotice(
+        `${data.message} Receipt ${sale.receipt_no} (${money(sale.total)}) is now ${data.sale_status}.`,
+      );
       setConfirming(null);
       setLastReceipt(sale);
       setReceiptId(sale.sale_id);
@@ -91,27 +94,34 @@ export default function PaywaySimulator() {
   };
 
   const scan = async (code) => {
+    // A camera frame and a photo upload can land together; only the first
+    // scan in this attempt may reach the backend. One QR, one lookup.
+    if (scanLock.current) return;
+    scanLock.current = true;
     setScanBusy(true);
     setError("");
     setNotice("");
     setReceiptId(null);
     try {
       const { data } = await api.post("/payway-simulator/scan", { code });
-      setConfirming(data);
+      // Scanning is the approval on this page: pay the resolved QR right
+      // away, with no extra "Approve" click.
+      await pay(data);
     } catch (e) {
       setConfirming(null);
       setError(errMsg(e));
     } finally {
+      scanLock.current = false;
       setScanBusy(false);
     }
   };
 
   const pendingTotal = rows.reduce((sum, row) => sum + Number(row.total || 0), 0);
-  const stage = receiptId ? 4 : confirming ? 2 : rows.length ? 1 : 0;
+  const stage = receiptId ? 4 : confirming || busyId ? 2 : rows.length ? 1 : 0;
   const steps = [
     { title: "Payment request", note: "Your app creates the QR" },
     { title: "Scan QR code", note: "Camera reads the POS screen" },
-    { title: "ABA Simulator", note: "Approve the test payment" },
+    { title: "Instant approval", note: "Scanning pays instantly" },
     { title: "Payment result", note: "POS marks the sale paid" },
   ];
 
@@ -119,8 +129,8 @@ export default function PaywaySimulator() {
     <div className="page">
       <PageHeader
         eyebrow="Sandbox tools"
-        title="ABA Simulator"
-        subtitle="Scan the QR shown on checkout, approve the test payment, and the result returns to the POS."
+        title="Manager scan simulator"
+        subtitle="Scan the QR shown on checkout — the test payment is approved instantly. ABA's official simulator can pay the same QR, but a code is used only once."
         actions={
           <div className="row page-actions-row no-print">
             <button
@@ -135,7 +145,7 @@ export default function PaywaySimulator() {
         }
       />
 
-      <ol className="payway-steps" aria-label="ABA test payment flow">
+      <ol className="payway-steps" aria-label="Sandbox payment flow">
         {steps.map((step, index) => (
           <li
             key={step.title}
@@ -166,8 +176,9 @@ export default function PaywaySimulator() {
       <div className="alert info compact-alert">
         <Icon name="key" size={16} />
         <span>
-          This page is manager/admin-only and disappears automatically when PayWay is
-          pointed at the production environment.
+          Scanning on this page approves the test payment immediately — there is no
+          extra "Approve" click. ABA's official Simulator app works the same way, and
+          the first one to confirm the QR wins.
         </span>
       </div>
 
@@ -201,9 +212,10 @@ export default function PaywaySimulator() {
             <span className="eyebrow">Step 2 of 4</span>
             <h3>Scan the QR code</h3>
             <p className="small">
-              Open this page on a phone, then scan the QR on the checkout screen. On
-              iPhone, allow camera access when Safari asks. If the camera is blocked,
-              upload a photo or type the reference.
+              Open this page on a phone, then scan the QR on the checkout screen. The
+              scan approves the test payment immediately, so there is no second step.
+              On iPhone, allow camera access when Safari asks. If the camera is blocked,
+              upload a photo or type the reference. Each QR is accepted only once.
             </p>
           </div>
           <span className="pill info">Sandbox</span>
@@ -212,7 +224,7 @@ export default function PaywaySimulator() {
         {scanBusy && (
           <div className="qr-wait">
             <span className="spinner" />
-            <span>Looking up the payment request…</span>
+            <span>Looking up and approving the payment…</span>
           </div>
         )}
       </div>
@@ -236,11 +248,12 @@ export default function PaywaySimulator() {
         <div className="card simulator-confirm">
           <div className="section-head">
             <div>
-              <span className="eyebrow">Step 3 of 4 · ABA Simulator</span>
+              <span className="eyebrow">Manual fallback · Step 3 of 4</span>
               <h3>Approve {confirming.receipt_no}?</h3>
               <p className="small">
-                This creates the sandbox payment approval and finishes the normal
-                receipt flow.
+                You picked this QR from the pending list instead of scanning it.
+                Approve it to finish the sandbox sale. The QR will be closed at PayWay
+                so it cannot be paid again.
               </p>
             </div>
             <span className="pill warn">Test only</span>
@@ -298,7 +311,7 @@ export default function PaywaySimulator() {
               onClick={() => setConfirming(null)}
               disabled={busyId === confirming.sale_id}
             >
-              Scan another
+              Cancel
             </button>
           </div>
         </div>
@@ -309,7 +322,8 @@ export default function PaywaySimulator() {
           <span className="eyebrow">Fallback</span>
           <h3>Pending test QRs</h3>
           <p className="small">
-            Use this list if the camera is unavailable, or pick a payment directly.
+            Use this list if the camera is unavailable. Pick a payment, then confirm it
+            on the review card.
           </p>
         </div>
       </div>
@@ -365,17 +379,16 @@ export default function PaywaySimulator() {
                       <button
                         className="primary small-button"
                         type="button"
-                        disabled={expired || busyId === sale.sale_id}
+                        disabled={expired}
                         onClick={() => {
                           setNotice("");
                           setError("");
-                          setNotice("");
                           setReceiptId(null);
                           setConfirming(sale);
                         }}
                       >
                         <Icon name="check" size={14} />
-                        {busyId === sale.sale_id ? "Approving…" : "Simulate payment"}
+                        Review payment
                       </button>
                     </div>
                   </td>

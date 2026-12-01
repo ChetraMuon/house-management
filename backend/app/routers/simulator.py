@@ -15,7 +15,7 @@ from .. import models, payway, schemas
 from ..config import settings
 from ..database import get_db
 from ..deps import audit, require_roles
-from .sales import _finalize_payway_sale, _safe_close_payway
+from .sales import _finalize_payway_sale, _sync_payway_payment
 
 router = APIRouter(prefix="/payway-simulator", tags=["payway-simulator"])
 management = require_roles("manager", "admin")
@@ -69,6 +69,36 @@ def _pending_sales(db: Session) -> list[models.Sale]:
     ).all())
 
 
+def _find_sale_by_code(db: Session, code: str) -> models.Sale | None:
+    """Match a scanned KHQR (or typed reference) to any PayWay sale.
+
+    Pending sales are preferred, but already-paid codes are also returned so
+    the UI can explain that a QR is single-use instead of pretending it was
+    never seen.
+    """
+    haystack = code.lower()
+    sales = db.scalars(
+        select(models.Sale)
+        .join(models.Payment, models.Payment.sale_id == models.Sale.id)
+        .options(
+            selectinload(models.Sale.payment),
+            selectinload(models.Sale.cashier),
+            selectinload(models.Sale.customer),
+        )
+        .where(models.Payment.provider == "PAYWAY")
+        .order_by(models.Sale.created_at.desc(), models.Sale.id.desc())
+        .limit(500)
+    ).all()
+    for sale in sales:
+        payment = sale.payment
+        tran_id = (payment.provider_txn_id or "").lower()
+        if tran_id and tran_id in haystack:
+            return sale
+        if sale.receipt_no and sale.receipt_no.lower() in haystack:
+            return sale
+    return None
+
+
 @router.get("/pending", response_model=list[schemas.PaywaySimulatorSaleOut],
             summary="List pending sandbox PayWay QRs")
 def pending_sales(
@@ -97,19 +127,30 @@ def scan_pending(
     code = data.code.strip()
     if not code:
         raise HTTPException(400, "Scan a QR code or enter its reference.")
-    haystack = code.lower()
-    for sale in _pending_sales(db):
-        payment = sale.payment
-        tran_id = (payment.provider_txn_id or "").lower()
-        if tran_id and tran_id in haystack:
-            return _simulator_row(sale, payment, datetime.now())
-        if sale.receipt_no and sale.receipt_no.lower() in haystack:
-            return _simulator_row(sale, payment, datetime.now())
-    raise HTTPException(
-        404,
-        "No pending sandbox payment matches this QR. Refresh the QR on checkout "
-        "or make sure you scanned the QR shown on the POS screen.",
-    )
+    sale = _find_sale_by_code(db, code)
+    if sale is None:
+        raise HTTPException(
+            404,
+            "No pending sandbox payment matches this QR. Refresh the QR on checkout "
+            "or make sure you scanned the QR shown on the POS screen.",
+        )
+
+    payment = sale.payment
+    if payment.status == "SUCCEEDED" or sale.status == "PAID":
+        raise HTTPException(
+            409,
+            "This QR has already been paid and cannot be used again. "
+            "Each QR code is valid for exactly one payment.",
+        )
+    if payment.status != "PENDING":
+        raise HTTPException(
+            409,
+            f"This QR is {payment.status.lower()} and can no longer be paid. "
+            "Ask the cashier to create a new QR on checkout.",
+        )
+    if sale.status not in ("READY", "APPROVED"):
+        raise HTTPException(409, "This sale is not ready for payment.")
+    return _simulator_row(sale, payment, datetime.now())
 
 
 @router.post("/{sale_id}/pay", response_model=schemas.PaywayStatusOut,
@@ -159,6 +200,41 @@ def simulate_payment(
             "This QR has expired. Ask the cashier to refresh the QR on the checkout screen.",
         )
 
+    # Ask PayWay before simulating. If ABA's official simulator (or another
+    # banking app) already paid this QR, finalise that verified result and do
+    # not record a second, simulated payment.
+    try:
+        state = _sync_payway_payment(db, sale, payment, user, force=True)
+    except payway.PaywayError as exc:
+        raise HTTPException(502, f"Could not verify this QR with PayWay: {exc.message}")
+
+    if state == "SUCCEEDED":
+        return {
+            "sale_id": sale.id,
+            "status": "SUCCEEDED",
+            "sale_status": "PAID",
+            "sale": sale,
+            "message": "This QR was already paid through PayWay. A QR can be used only once.",
+        }
+    if state != "PENDING":
+        raise HTTPException(
+            400,
+            f"This payment is {state.lower()} and can no longer be simulated.",
+        )
+
+    # Invalidate the QR at PayWay before recording the local test payment.
+    # If this fails the code may still be payable elsewhere, so stop instead
+    # of allowing the same QR to be scanned twice.
+    tran_id = payment.provider_txn_id
+    try:
+        payway.close_transaction(tran_id)
+    except payway.PaywayError as exc:
+        raise HTTPException(
+            502,
+            "Could not invalidate the QR at PayWay, so it might still be payable. "
+            f"Please try again. ({exc.message})",
+        )
+
     # Shape matches a PayWay check-transaction response so the normal sale
     # finalisation path can be reused (stock is already reserved by the QR).
     result = {
@@ -172,10 +248,16 @@ def simulate_payment(
             "simulated": True,
         },
     }
-    tran_id = payment.provider_txn_id
-    _finalize_payway_sale(db, sale, payment, result, user)
-    # The POS has recorded the payment; make the sandbox QR unpayable too.
-    _safe_close_payway(tran_id)
+    finalized = _finalize_payway_sale(db, sale, payment, result, user)
+    if not finalized:
+        return {
+            "sale_id": sale.id,
+            "status": "SUCCEEDED",
+            "sale_status": sale.status,
+            "sale": sale,
+            "message": "This QR was already paid through another channel. A QR can be used only once.",
+        }
+    # The POS has recorded the payment; the QR is already closed at PayWay.
     audit(
         db,
         user.id,

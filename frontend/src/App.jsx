@@ -35,7 +35,7 @@ const GROUPS = ["Sell", "Operations", "Catalog", "Insights", "Administration"];
 const HOME = { emp: "/checkout", admin: "/approvals", manager: "/reports" };
 const SIMULATOR_ITEM = {
   to: "/payway-simulator",
-  label: "ABA Simulator",
+  label: "Manager scan",
   icon: "qr",
   roles: ["admin", "manager"],
   group: "Operations",

@@ -602,3 +602,127 @@ def test_payway_simulator_is_sandbox_only_and_can_be_disabled(monkeypatch):
     config = client.get("/api/payments/config", headers=emp_headers)
     assert config.json()["simulator_enabled"] is False
     assert client.get("/api/payway-simulator/pending", headers=manager_headers).status_code == 404
+
+
+def test_payway_simulator_refuses_a_qr_that_was_already_paid(monkeypatch):
+    """A QR is single-use, whether paid here or in ABA's official simulator."""
+    _enable_simulator(monkeypatch)
+    calls = _fake_gateway(monkeypatch, state="PENDING")
+    emp_id, _, manager_id, _, sale_id = _seed_sale()
+
+    client = TestClient(app)
+    emp_headers = {"Authorization": f"Bearer {create_access_token(emp_id, 'emp')}"}
+    manager_headers = {"Authorization": f"Bearer {create_access_token(manager_id, 'manager')}"}
+
+    qr = client.post(f"/api/sales/{sale_id}/payway/qr", headers=emp_headers)
+    assert qr.status_code == 200, qr.text
+    payload = qr.json()
+
+    paid = client.post(f"/api/payway-simulator/{sale_id}/pay", headers=manager_headers)
+    assert paid.status_code == 200, paid.text
+    assert paid.json()["status"] == "SUCCEEDED"
+    assert len(calls["paid_alerts"]) == 1
+
+    # Scanning the same KHQR again is refused: the code is already used.
+    again = client.post(
+        "/api/payway-simulator/scan",
+        json={"code": payload["qr_string"]},
+        headers=manager_headers,
+    )
+    assert again.status_code == 409, again.text
+    assert "already been paid" in again.json()["detail"]
+
+    # The typed reference and the receipt number are refused too.
+    with database.SessionLocal() as db:
+        receipt_no = db.get(Sale, sale_id).receipt_no
+    for code in (calls["tran_id"], receipt_no):
+        refused = client.post(
+            "/api/payway-simulator/scan",
+            json={"code": code},
+            headers=manager_headers,
+        )
+        assert refused.status_code == 409, refused.text
+
+    # A second approval click cannot pay or notify twice.
+    second = client.post(f"/api/payway-simulator/{sale_id}/pay", headers=manager_headers)
+    assert second.status_code == 200
+    assert second.json()["status"] == "SUCCEEDED"
+    assert len(calls["paid_alerts"]) == 1
+    assert all(
+        row["sale_id"] != sale_id
+        for row in client.get("/api/payway-simulator/pending", headers=manager_headers).json()
+    )
+
+
+def test_payway_simulator_defers_to_an_external_payway_payment(monkeypatch):
+    """If ABA's official simulator already paid the QR, record that payment.
+
+    The manager page must not overwrite it with a simulated result or pay
+    twice. The first confirmed channel wins.
+    """
+    _enable_simulator(monkeypatch)
+    calls = _fake_gateway(monkeypatch, state="APPROVED", reference="EXTERNAL-123")
+    emp_id, _, manager_id, _, sale_id = _seed_sale()
+
+    client = TestClient(app)
+    emp_headers = {"Authorization": f"Bearer {create_access_token(emp_id, 'emp')}"}
+    manager_headers = {"Authorization": f"Bearer {create_access_token(manager_id, 'manager')}"}
+
+    qr = client.post(f"/api/sales/{sale_id}/payway/qr", headers=emp_headers)
+    assert qr.status_code == 200, qr.text
+
+    result = client.post(f"/api/payway-simulator/{sale_id}/pay", headers=manager_headers)
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["status"] == "SUCCEEDED"
+    assert body["sale_status"] == "PAID"
+    assert "already paid through PayWay" in body["message"]
+
+    payment = _payment(sale_id)
+    assert payment.status == "SUCCEEDED"
+    # The gateway's reference is kept; this was not a simulated approval.
+    assert payment.provider_ref == "EXTERNAL-123"
+    assert json.loads(payment.raw_response)["data"]["apv"] == "EXTERNAL-123"
+    assert len(calls["paid_alerts"]) == 1
+
+    with database.SessionLocal() as db:
+        simulated = db.scalar(
+            select(models.AuditLog).where(
+                models.AuditLog.action == "PAYWAY_SIMULATED",
+                models.AuditLog.entity_id == str(sale_id),
+            )
+        )
+        assert simulated is None
+
+
+def test_payway_simulator_does_not_pay_when_qr_cannot_be_closed(monkeypatch):
+    """If PayWay cannot invalidate the QR, the page refuses to mark it paid.
+
+    Otherwise the same code could still be scanned a second time in ABA's
+    official simulator.
+    """
+    _enable_simulator(monkeypatch)
+    calls = _fake_gateway(monkeypatch, state="PENDING")
+    emp_id, _, manager_id, product_id, sale_id = _seed_sale()
+
+    def failing_close(tran_id):
+        raise payway.PaywayError("gateway unavailable")
+
+    monkeypatch.setattr(payway, "close_transaction", failing_close)
+
+    client = TestClient(app)
+    emp_headers = {"Authorization": f"Bearer {create_access_token(emp_id, 'emp')}"}
+    manager_headers = {"Authorization": f"Bearer {create_access_token(manager_id, 'manager')}"}
+
+    qr = client.post(f"/api/sales/{sale_id}/payway/qr", headers=emp_headers)
+    assert qr.status_code == 200, qr.text
+
+    blocked = client.post(f"/api/payway-simulator/{sale_id}/pay", headers=manager_headers)
+    assert blocked.status_code == 502, blocked.text
+    assert "might still be payable" in blocked.json()["detail"]
+
+    with database.SessionLocal() as db:
+        assert db.get(Sale, sale_id).status == "READY"
+        assert db.get(Product, product_id).stock_qty == 8
+    assert _payment(sale_id).status == "PENDING"
+    assert len(calls["paid_alerts"]) == 0
