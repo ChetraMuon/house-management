@@ -1680,6 +1680,12 @@ input[type="date"] { min-height: 38px; }
   .cart-line { gap: 8px; }
   .cart-line-total { min-width: 56px; }
   .sidebar { width: min(300px, 86vw); }
+  .card { padding: 16px; }
+  .page { gap: 14px; }
+  .section-head { gap: 10px; }
+  .amount-due { flex-wrap: wrap; }
+  .payment-card .segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  input, select, textarea { font-size: 16px; }
 }
 
 @media (max-width: 520px) {
@@ -1695,6 +1701,8 @@ input[type="date"] { min-height: 38px; }
   .page-actions-row > button, .page-actions-row > .pill { width: 100%; justify-content: center; }
   .pagination { justify-content: space-between; }
   .pagination button { flex: 1; }
+  .report-filter-fields { grid-template-columns: 1fr; }
+  .content { padding: 16px 12px 40px; }
   .auth-form-panel { padding: 28px 18px; }
   .auth-card h2 { font-size: 23px; }
   .cart-line { grid-template-columns: minmax(0, 1fr) auto; }
