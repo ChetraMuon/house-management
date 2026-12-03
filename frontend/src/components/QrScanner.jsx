@@ -26,16 +26,18 @@ function loadDecoder() {
 /**
  * QR scanner for the sandbox payer.
  *
- * The primary action is a live camera preview using getUserMedia. Browsers
- * only expose that API on HTTPS or localhost, so on a plain http:// LAN page
- * the button switches to the HTTPS sidecar (see https.ps1) where the live
- * preview works. A gallery upload and a typed-reference fallback remain for
- * devices where the camera cannot be opened.
+ * Live camera preview uses getUserMedia, which browsers only expose on HTTPS
+ * or localhost. On a phone opening the app over a plain http:// LAN address,
+ * "Open camera" uses a file input with capture="environment" instead: that
+ * opens the phone's native camera app without needing a secure context, and
+ * the photo is decoded locally. A gallery upload and a typed-reference
+ * fallback keep the flow usable everywhere.
  */
 export default function QrScanner({ onScan, disabled = false }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const fileRef = useRef(null);
+  const cameraRef = useRef(null);
   const streamRef = useRef(null);
   const timerRef = useRef(0);
   const activeRef = useRef(false);
@@ -46,13 +48,13 @@ export default function QrScanner({ onScan, disabled = false }) {
   const [error, setError] = useState("");
   const [manual, setManual] = useState("");
 
-  const isSecurePage =
-    typeof window !== "undefined" && window.isSecureContext;
   const canUseLiveCamera =
-    isSecurePage && Boolean(navigator.mediaDevices?.getUserMedia);
+    typeof window !== "undefined" &&
+    window.isSecureContext &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
   const secureScanUrl =
     typeof window !== "undefined"
-      ? `https://${window.location.hostname}:8443${window.location.pathname}${window.location.search}`
+      ? `https://${window.location.hostname}:8443`
       : "";
 
   const stop = useCallback(() => {
@@ -103,18 +105,17 @@ export default function QrScanner({ onScan, disabled = false }) {
     }
   }, [onScan, stop]);
 
+  const openNativeCamera = () => {
+    setError("");
+    // The input has capture="environment"; on a phone this opens the camera
+    // app directly and needs no HTTPS or camera permission prompt.
+    cameraRef.current?.click();
+  };
+
   const start = async () => {
     setError("");
     if (!canUseLiveCamera) {
-      if (!isSecurePage) {
-        // The live preview only exists on a secure origin. Send the phone to
-        // the HTTPS sidecar instead of falling back to a photo.
-        window.location.assign(secureScanUrl);
-      } else {
-        setError(
-          "This browser cannot open the live camera. Use Safari or Chrome, or upload a QR photo below.",
-        );
-      }
+      openNativeCamera();
       return;
     }
 
@@ -199,24 +200,13 @@ export default function QrScanner({ onScan, disabled = false }) {
             <p className="small">
               {canUseLiveCamera
                 ? "Point the camera at the POS screen. The code never leaves this device."
-                : isSecurePage
-                  ? "This browser cannot open the live camera. Upload a QR photo below."
-                  : "Tap “Open live camera” to switch to the secure page, or upload a QR photo below."}
+                : "Tap “Open camera”, then take a clear photo of the QR. The photo is read on this device."}
             </p>
           </div>
         )}
         {scanning && <span className="qr-scan-frame" aria-hidden="true" />}
       </div>
       <canvas ref={canvasRef} className="qr-canvas" aria-hidden="true" />
-
-      {!canUseLiveCamera && !isSecurePage && (
-        <p className="small qr-camera-hint">
-          Live camera needs the secure HTTPS page. Install the{" "}
-          <a href="/ca.crt">phone certificate</a> once, then open the{" "}
-          <a href={secureScanUrl}>secure scan page</a>. You can also upload a photo
-          or type the reference below.
-        </p>
-      )}
 
       <div className="row qr-scanner-actions">
         {scanning ? (
@@ -232,11 +222,18 @@ export default function QrScanner({ onScan, disabled = false }) {
                 ? "Reading photo…"
                 : canUseLiveCamera
                   ? "Scan QR code"
-                  : isSecurePage
-                    ? "Camera unavailable"
-                    : "Open live camera"}
+                  : "Open camera"}
           </button>
         )}
+        <input
+          ref={cameraRef}
+          className="qr-file-input"
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={upload}
+          disabled={disabled || fileBusy}
+        />
         <input
           ref={fileRef}
           className="qr-file-input"
@@ -254,6 +251,14 @@ export default function QrScanner({ onScan, disabled = false }) {
           <Icon name="upload" size={16} /> {fileBusy ? "Reading photo…" : "Upload QR photo"}
         </button>
       </div>
+
+      {!canUseLiveCamera && (
+        <p className="small qr-camera-hint">
+          Live camera needs HTTPS. Install the <a href="/ca.crt">phone certificate</a>, then
+          open the <a href={secureScanUrl}>secure scan page</a>. The photo button above also
+          works without HTTPS.
+        </p>
+      )}
 
       {error && (
         <div className="alert error compact-alert">

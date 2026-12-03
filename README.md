@@ -301,9 +301,10 @@ Usage:
 1. As an employee, create a sale and choose **Transfer (ABA QR)** on the checkout screen.
    The POS creates the PayWay payment request and displays the QR.
 2. As a manager or admin, open **Operations → Manager scan** on a phone (iPhone Safari works).
-3. On a phone, open the HTTPS scan address from the section below and tap **Scan QR code** to
-   start the live camera. Point it at the POS screen; scanning approves the payment
-   immediately — no extra confirmation click and no photo to take.
+3. On a phone using the plain `http://` LAN address, tap **Open camera** and take a photo of
+   the POS screen. The photo is decoded on the phone, and scanning approves the payment
+   immediately — no extra confirmation click. If you opened the app through an HTTPS tunnel,
+   tap **Scan QR code** instead to use the live camera preview.
 4. The sale becomes `PAID`, the checkout confirms automatically, the Telegram alert is sent, and
    the receipt can be printed. (The pending list is still available as a manual fallback, with a
    review card before payment.)
@@ -343,11 +344,11 @@ verified payment by polling PayWay (and by webhook when `PAYWAY_CALLBACK_URL` is
 happens first, the manager page refuses the QR instead of paying it a second time.
 
 Live camera preview requires a secure `https://` page (or `localhost`); use the `https.ps1`
-address above for it. On the plain `http://` LAN address, **Open live camera** switches to that
-secure page automatically; install the phone certificate first (one time). If Safari says the
-camera permission was denied, check **Settings → Safari → Camera → Allow** and reload the page, or
-open the site directly in Safari/Chrome instead of an in-app browser. You can also tap **Upload QR
-photo** (a saved image, not the camera), type the short reference printed under the QR (for example
+address above for it. On the plain `http://` LAN address the **Open camera** button uses the
+phone's native camera app instead, so no browser camera permission is needed. If you use HTTPS and
+Safari says the camera permission was denied, check **Settings → Safari → Camera → Allow** and
+reload the page, or open the site directly in Safari/Chrome instead of an in-app browser. You can
+also tap **Upload QR photo**, type the short reference printed under the QR (for example
 `S94ad12f1d1`), or pick the receipt from the pending list.
 
 The simulator never trusts a browser-supplied amount or status: the backend loads the pending
