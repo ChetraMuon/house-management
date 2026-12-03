@@ -117,9 +117,8 @@ async def startup() -> None:
     with database.SessionLocal() as db:
         ensure_seed_manager(db)
         purge_expired_logs(db)
-    if settings.BACKGROUND_JOBS_ENABLED:
-        app.state.retention_task = asyncio.create_task(retention_loop())
-        app.state.daily_report_task = asyncio.create_task(daily_report_loop())
+    app.state.retention_task = asyncio.create_task(retention_loop())
+    app.state.daily_report_task = asyncio.create_task(daily_report_loop())
 
 
 @app.on_event("shutdown")
@@ -160,31 +159,6 @@ def _frontend_dist() -> Path:
 
 
 frontend_dist = _frontend_dist()
-
-
-def _local_ca_path() -> Path:
-    here = Path(__file__).resolve()
-    candidates = [
-        here.parents[2] / "certs" / "local-ca.crt",  # repo checkout
-        here.parents[1] / "certs" / "local-ca.crt",  # container
-        Path.cwd() / "certs" / "local-ca.crt",
-    ]
-    return next((path for path in candidates if path.is_file()), candidates[0])
-
-
-@app.get("/ca.crt", include_in_schema=False)
-def local_ca_certificate():
-    """Download the local root CA so a phone can trust the HTTPS QR scanner."""
-    path = _local_ca_path()
-    if not path.is_file():
-        raise HTTPException(404, "Local HTTPS certificate has not been generated")
-    return FileResponse(
-        path,
-        media_type="application/x-x509-ca-cert",
-        filename="house-management-ca.crt",
-    )
-
-
 if frontend_dist.is_dir():
     assets_dir = frontend_dist / "assets"
     if assets_dir.is_dir():
