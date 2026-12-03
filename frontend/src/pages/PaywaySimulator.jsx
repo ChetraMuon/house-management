@@ -212,11 +212,12 @@ export default function PaywaySimulator() {
             <span className="eyebrow">Step 2 of 4</span>
             <h3>Scan the QR code</h3>
             <p className="small">
-              Open this page on a phone, then scan the QR on the checkout screen. On a
-              phone, tap <strong>Open camera</strong> and take a photo of the QR — the photo
-              is decoded on this device. The scan approves the test payment immediately,
-              so there is no second step. You can also upload a saved photo or type the
-              reference. Each QR is accepted only once.
+              Open this page on a phone, then point the live camera at the QR on the
+              checkout screen. On the plain <span className="mono">http://</span> address,
+              tap <strong>Open live camera</strong> to switch to the secure HTTPS page
+              (install the phone certificate once). The scan approves the test payment
+              immediately, so there is no second step. You can also upload a saved photo
+              or type the reference. Each QR is accepted only once.
             </p>
           </div>
           <span className="pill info">Sandbox</span>
