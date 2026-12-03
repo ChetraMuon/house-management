@@ -1502,6 +1502,7 @@ input[type="date"] { min-height: 38px; }
 .qr-canvas { display: none; }
 .qr-file-input { display: none; }
 .qr-scanner-actions { flex-wrap: wrap; justify-content: center; }
+.qr-camera-hint { margin: 0; color: var(--muted); text-align: center; }
 .qr-manual {
   display: flex;
   flex-direction: column;

@@ -24,18 +24,20 @@ function loadDecoder() {
 }
 
 /**
- * Camera QR scanner for the sandbox payer.
+ * QR scanner for the sandbox payer.
  *
- * iOS Safari only opens the camera after a direct tap, so the stream is
- * started from a button. Frames are decoded locally with the ZXing-C++
- * WebAssembly build, which also reads the styled KHQR image used by PayWay.
- * A photo upload and a typed-reference fallback keep the flow usable when the
- * camera is blocked.
+ * Live camera preview uses getUserMedia, which browsers only expose on HTTPS
+ * or localhost. On a phone opening the app over a plain http:// LAN address,
+ * "Open camera" uses a file input with capture="environment" instead: that
+ * opens the phone's native camera app without needing a secure context, and
+ * the photo is decoded locally. A gallery upload and a typed-reference
+ * fallback keep the flow usable everywhere.
  */
 export default function QrScanner({ onScan, disabled = false }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const fileRef = useRef(null);
+  const cameraRef = useRef(null);
   const streamRef = useRef(null);
   const timerRef = useRef(0);
   const activeRef = useRef(false);
@@ -45,6 +47,11 @@ export default function QrScanner({ onScan, disabled = false }) {
   const [fileBusy, setFileBusy] = useState(false);
   const [error, setError] = useState("");
   const [manual, setManual] = useState("");
+
+  const canUseLiveCamera =
+    typeof window !== "undefined" &&
+    window.isSecureContext &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
 
   const stop = useCallback(() => {
     activeRef.current = false;
@@ -94,14 +101,17 @@ export default function QrScanner({ onScan, disabled = false }) {
     }
   }, [onScan, stop]);
 
+  const openNativeCamera = () => {
+    setError("");
+    // The input has capture="environment"; on a phone this opens the camera
+    // app directly and needs no HTTPS or camera permission prompt.
+    cameraRef.current?.click();
+  };
+
   const start = async () => {
     setError("");
-    if (!window.isSecureContext) {
-      setError("The camera needs a secure https:// page. Open the public site address, not a local IP.");
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError("This browser cannot open the camera. Upload a photo of the QR or type the reference below.");
+    if (!canUseLiveCamera) {
+      openNativeCamera();
       return;
     }
 
@@ -184,7 +194,9 @@ export default function QrScanner({ onScan, disabled = false }) {
             <Icon name="qr" size={38} />
             <strong>Scan the QR shown on checkout</strong>
             <p className="small">
-              Point the camera at the POS screen. The code never leaves this device.
+              {canUseLiveCamera
+                ? "Point the camera at the POS screen. The code never leaves this device."
+                : "Tap “Open camera”, then take a clear photo of the QR. The photo is read on this device."}
             </p>
           </div>
         )}
@@ -198,10 +210,26 @@ export default function QrScanner({ onScan, disabled = false }) {
             <Icon name="close" size={16} /> Stop camera
           </button>
         ) : (
-          <button className="primary" type="button" onClick={start} disabled={disabled || starting}>
-            <Icon name="qr" size={16} /> {starting ? "Starting camera…" : "Scan QR code"}
+          <button className="primary" type="button" onClick={start} disabled={disabled || starting || fileBusy}>
+            <Icon name="qr" size={16} />{" "}
+            {starting
+              ? "Starting camera…"
+              : fileBusy
+                ? "Reading photo…"
+                : canUseLiveCamera
+                  ? "Scan QR code"
+                  : "Open camera"}
           </button>
         )}
+        <input
+          ref={cameraRef}
+          className="qr-file-input"
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={upload}
+          disabled={disabled || fileBusy}
+        />
         <input
           ref={fileRef}
           className="qr-file-input"
@@ -216,9 +244,15 @@ export default function QrScanner({ onScan, disabled = false }) {
           onClick={() => fileRef.current?.click()}
           disabled={disabled || fileBusy}
         >
-          <Icon name="upload" size={16} /> {fileBusy ? "Reading image…" : "Upload QR photo"}
+          <Icon name="upload" size={16} /> {fileBusy ? "Reading photo…" : "Upload QR photo"}
         </button>
       </div>
+
+      {!canUseLiveCamera && (
+        <p className="small qr-camera-hint">
+          The phone camera opens over Wi-Fi. Live in-page scanning needs an https:// address.
+        </p>
+      )}
 
       {error && (
         <div className="alert error compact-alert">
