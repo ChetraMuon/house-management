@@ -299,12 +299,11 @@ def test_checkout_sends_stock_out_notification_for_sale():
 def test_send_sale_paid_notification_uses_telegram_api():
     with patch.object(telegram.settings, "TELEGRAM_BOT_TOKEN", "abc123"), \
          patch.object(telegram.settings, "TELEGRAM_CHAT_ID", "-100999"), \
-         patch("app.telegram.urlopen") as mock_urlopen:
+         patch("app.telegram.httpx.post") as mock_post:
         mock_response = Mock()
-        mock_response.read.return_value = b"{\"ok\": true}"
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=None)
-        mock_urlopen.return_value = mock_response
+        mock_response.is_success = True
+        mock_response.json.return_value = {"ok": True}
+        mock_post.return_value = mock_response
 
         result = send_sale_paid_notification(
             "R20260101-000001",
@@ -315,22 +314,49 @@ def test_send_sale_paid_notification_uses_telegram_api():
         )
 
         assert result is True
-        mock_urlopen.assert_called_once()
-        payload = mock_urlopen.call_args.args[0].data.decode("utf-8")
+        mock_post.assert_called_once()
+        payload = mock_post.call_args.kwargs["json"]["text"]
         assert "SALE PAID" in payload
         assert "R20260101-000001" in payload
         assert "ABA QR" in payload
 
 
+def test_send_daily_report_document_uses_send_document_endpoint():
+    with patch.object(telegram.settings, "TELEGRAM_BOT_TOKEN", "abc123"), \
+         patch.object(telegram.settings, "TELEGRAM_CHAT_ID", "-100999"), \
+         patch("app.telegram.httpx.post") as mock_post:
+        mock_response = Mock()
+        mock_response.is_success = True
+        mock_response.json.return_value = {"ok": True}
+        mock_post.return_value = mock_response
+
+        result = telegram._send_telegram_document(
+            "daily-report-2026-12-02.xlsx",
+            b"PK\x03\x04",
+            caption="Daily report",
+            chat_id="-100777",
+        )
+
+        assert result is True
+        mock_post.assert_called_once()
+        assert mock_post.call_args.args[0].endswith("/sendDocument")
+        kwargs = mock_post.call_args.kwargs
+        assert kwargs["data"]["chat_id"] == "-100777"
+        assert kwargs["data"]["caption"] == "Daily report"
+        filename, content, mime_type = kwargs["files"]["document"]
+        assert filename == "daily-report-2026-12-02.xlsx"
+        assert content == b"PK\x03\x04"
+        assert "spreadsheetml" in mime_type
+
+
 def test_send_stock_notification_uses_telegram_api():
     with patch.object(telegram.settings, "TELEGRAM_BOT_TOKEN", "abc123"), \
          patch.object(telegram.settings, "TELEGRAM_CHAT_ID", "-100999"), \
-         patch("app.telegram.urlopen") as mock_urlopen:
+         patch("app.telegram.httpx.post") as mock_post:
         mock_response = Mock()
-        mock_response.read.return_value = b"{\"ok\": true}"
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=None)
-        mock_urlopen.return_value = mock_response
+        mock_response.is_success = True
+        mock_response.json.return_value = {"ok": True}
+        mock_post.return_value = mock_response
 
         result = send_stock_notification(
             "OUT",
@@ -342,36 +368,34 @@ def test_send_stock_notification_uses_telegram_api():
         )
 
         assert result is True
-        mock_urlopen.assert_called_once()
+        mock_post.assert_called_once()
 
 
 def test_send_low_stock_notification_uses_telegram_api():
     with patch.object(telegram.settings, "TELEGRAM_BOT_TOKEN", "abc123"), \
          patch.object(telegram.settings, "TELEGRAM_CHAT_ID", "-100999"), \
-         patch("app.telegram.urlopen") as mock_urlopen:
+         patch("app.telegram.httpx.post") as mock_post:
         mock_response = Mock()
-        mock_response.read.return_value = b"{\"ok\": true}"
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=None)
-        mock_urlopen.return_value = mock_response
+        mock_response.is_success = True
+        mock_response.json.return_value = {"ok": True}
+        mock_post.return_value = mock_response
 
         result = send_low_stock_notification("Desk Lamp", 2, 5)
 
         assert result is True
-        mock_urlopen.assert_called_once()
+        mock_post.assert_called_once()
 
 
 def test_send_approval_notification_uses_telegram_api():
     with patch.object(telegram.settings, "TELEGRAM_BOT_TOKEN", "abc123"), \
          patch.object(telegram.settings, "TELEGRAM_CHAT_ID", "-100999"), \
-         patch("app.telegram.urlopen") as mock_urlopen:
+         patch("app.telegram.httpx.post") as mock_post:
         mock_response = Mock()
-        mock_response.read.return_value = b"{\"ok\": true}"
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=None)
-        mock_urlopen.return_value = mock_response
+        mock_response.is_success = True
+        mock_response.json.return_value = {"ok": True}
+        mock_post.return_value = mock_response
 
         result = send_approval_notification("APPROVED", "INV-1024", 12000, "admin", "Approved for customer")
 
         assert result is True
-        mock_urlopen.assert_called_once()
+        mock_post.assert_called_once()

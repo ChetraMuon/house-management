@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_CHAT_ID: str = ""
 
+    # Daily sales report sent to Telegram at the configured local time.
+    DAILY_REPORT_ENABLED: bool = True
+    DAILY_REPORT_TIME: str = "00:00"
+    # Optional separate chat; falls back to TELEGRAM_CHAT_ID.
+    DAILY_REPORT_CHAT_ID: str = ""
+
     # ABA PayWay (QR / ABA Pay). Leave PAYWAY_ENABLED=false to keep manual
     # card/transfer recording only.
     PAYWAY_ENABLED: bool = False

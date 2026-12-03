@@ -1,29 +1,59 @@
-import json
 from datetime import datetime
-from urllib.request import Request, urlopen
+
+import httpx
 
 from .config import settings
 
 
-def _send_telegram_message(text: str) -> bool:
+def _send_telegram_message(text: str, chat_id: str | None = None) -> bool:
     token = settings.TELEGRAM_BOT_TOKEN.strip()
-    chat_id = settings.TELEGRAM_CHAT_ID.strip()
-    if not token or not chat_id:
+    target_chat = (chat_id or settings.TELEGRAM_CHAT_ID).strip()
+    if not token or not target_chat:
         return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({
-        "chat_id": chat_id,
+    payload = {
+        "chat_id": target_chat,
         "text": text,
         "disable_web_page_preview": True,
-    }).encode("utf-8")
+    }
 
-    request = Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urlopen(request, timeout=10) as resp:
-            body = resp.read().decode("utf-8")
-        data = json.loads(body or "{}")
-        return bool(data.get("ok"))
+        response = httpx.post(url, json=payload, timeout=10.0)
+        data = response.json()
+        return response.is_success and bool(data.get("ok"))
+    except Exception:
+        return False
+
+
+def _send_telegram_document(
+    filename: str,
+    content: bytes,
+    caption: str | None = None,
+    chat_id: str | None = None,
+    mime_type: str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+) -> bool:
+    """Upload a document (the daily Excel report) to a Telegram chat."""
+    token = settings.TELEGRAM_BOT_TOKEN.strip()
+    target_chat = (chat_id or settings.TELEGRAM_CHAT_ID).strip()
+    if not token or not target_chat:
+        return False
+
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    payload = {"chat_id": target_chat}
+    if caption:
+        # Telegram limits document captions to 1024 characters.
+        payload["caption"] = caption[:1024]
+
+    try:
+        response = httpx.post(
+            url,
+            data=payload,
+            files={"document": (filename, content, mime_type)},
+            timeout=30.0,
+        )
+        data = response.json()
+        return response.is_success and bool(data.get("ok"))
     except Exception:
         return False
 

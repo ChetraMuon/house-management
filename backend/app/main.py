@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import database, models
 from .config import settings
+from .daily_report import daily_report_loop
 from .database import init_db
 from .deps import client_info
 from .retention import purge_expired_logs, retention_loop
@@ -117,15 +118,17 @@ async def startup() -> None:
         ensure_seed_manager(db)
         purge_expired_logs(db)
     app.state.retention_task = asyncio.create_task(retention_loop())
+    app.state.daily_report_task = asyncio.create_task(daily_report_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
-    task = getattr(app.state, "retention_task", None)
-    if task is not None:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+    for attr in ("retention_task", "daily_report_task"):
+        task = getattr(app.state, attr, None)
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 for r in (auth, users, products, stock, sales, approvals, reports, logs, customers, payments, simulator):

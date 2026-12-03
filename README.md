@@ -95,7 +95,8 @@ Docker is optional; the native deployment above is the one running on this machi
 
 ```powershell
 Copy-Item deploy.env.example .env
-# edit .env: SECRET_KEY, MySQL passwords, manager password, PayWay credentials
+# edit .env: SECRET_KEY, MySQL passwords, manager password, PayWay credentials,
+# and Telegram / daily report settings
 docker compose up --build -d
 ```
 
@@ -194,6 +195,34 @@ evidence of who performed the deletion.
 automatically. Cleanup runs at startup, before each log query, and once an hour in the background.
 Set the value in `backend/.env` (or the deployment environment) if a different retention period is
 needed.
+
+## Daily Telegram report
+
+When `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set, the backend sends a daily sales summary
+to Telegram at `DAILY_REPORT_TIME` (default `00:00`, server local time). At midnight the report
+covers the day that just ended.
+
+The message includes the number of paid sales, revenue, average sale, discounts, payment methods,
+cash received/change, top products, and low-stock items. It uses the same paid-sales and local-date
+boundaries as **Reports → Daily**.
+
+```dotenv
+DAILY_REPORT_ENABLED=true
+DAILY_REPORT_TIME=00:00
+# Optional: send the daily report to a different chat.
+DAILY_REPORT_CHAT_ID=
+```
+
+The report is sent as a text message plus an Excel workbook (`daily-report-YYYY-MM-DD.xlsx`)
+attached to the same chat. The workbook has a **Summary** sheet (totals and payment methods), a
+**Top Products** sheet, and a **Low Stock** sheet.
+
+The report is sent once per day. If the server is off at the scheduled time, it sends the missed
+report as soon as it starts. Markers in the `settings` table prevent duplicates after a restart;
+the text and the Excel upload are tracked separately, so a failed upload is retried without sending
+the text twice. Failed sends are retried every minute until Telegram accepts them. Set
+`DAILY_REPORT_ENABLED=false` to turn it off. Keep the bot token and chat ID in `backend/.env`,
+never in source control.
 
 ## Checkout flow
 
@@ -315,7 +344,7 @@ categories ─< products
 
 ```
 database/schema.sql          full MySQL schema + seed data
-backend/app/                 main.py, models.py, schemas.py, security.py, deps.py, money.py, payway.py, seed.py
+backend/app/                 main.py, models.py, schemas.py, security.py, deps.py, money.py, payway.py, telegram.py, daily_report.py, reporting.py, report_excel.py, seed.py
 backend/app/routers/         auth, users, products, stock, sales, approvals, reports, logs, payments, simulator
 backend/tests/               unit tests (money / change calculation / PayWay / simulator / permissions)
 frontend/src/pages/          Login, Checkout, Sales, Approvals, Stock, Products, Reports, Users, Logs, Customers, EmployeeSales, PaywaySimulator
