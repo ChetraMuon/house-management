@@ -52,6 +52,10 @@ export default function QrScanner({ onScan, disabled = false }) {
     typeof window !== "undefined" &&
     window.isSecureContext &&
     Boolean(navigator.mediaDevices?.getUserMedia);
+  const secureScanUrl =
+    typeof window !== "undefined"
+      ? `https://${window.location.hostname}:8443`
+      : "";
 
   const stop = useCallback(() => {
     activeRef.current = false;
@@ -250,7 +254,9 @@ export default function QrScanner({ onScan, disabled = false }) {
 
       {!canUseLiveCamera && (
         <p className="small qr-camera-hint">
-          The phone camera opens over Wi-Fi. Live in-page scanning needs an https:// address.
+          Live camera needs HTTPS. Install the <a href="/ca.crt">phone certificate</a>, then
+          open the <a href={secureScanUrl}>secure scan page</a>. The photo button above also
+          works without HTTPS.
         </p>
       )}
 

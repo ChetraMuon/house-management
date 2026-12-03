@@ -3,6 +3,7 @@
 backend/.env
 *.pem
 *.key
+certs/
 
 # Python
 __pycache__/

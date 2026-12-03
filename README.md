@@ -309,17 +309,47 @@ Usage:
    the receipt can be printed. (The pending list is still available as a manual fallback, with a
    review card before payment.)
 
+### Live camera scanning (no photo)
+
+Browsers only allow the live in-page camera on a secure `https://` page. To keep the live preview
+on the local Wi-Fi, run the HTTPS sidecar while the main app is running on port 8000:
+
+```powershell
+.\https.ps1
+```
+
+The first run creates a local certificate authority in `certs/` and starts the same app at
+`https://<this-PC-LAN-IP>:8443`. Install the CA on the phone once:
+
+1. On the phone, open `http://<this-PC-LAN-IP>:8000/ca.crt`.
+2. **iPhone:** allow the profile, then install it in **Settings → General → VPN & Device
+   Management**, and enable full trust in **Settings → General → About → Certificate Trust
+   Settings**.
+   **Android:** open the downloaded file and install it as a **CA certificate** in
+   **Settings → Security → Encryption & credentials → Install a certificate** (the exact menu
+   name varies by phone).
+3. Open `https://<this-PC-LAN-IP>:8443`, log in, and use **Operations → Manager scan**. The button
+   now says **Scan QR code** and opens the live camera preview.
+
+Allow inbound TCP 8443 in Windows Firewall if the phone cannot connect. If the PC's Wi-Fi IP
+changes, run `.\https.ps1` again; it regenerates the server certificate, while the phone keeps
+trusting the same CA. The CA private key stays in `certs/`, which is gitignored.
+
+If installing a certificate is not possible, `.\public.ps1` provides a temporary
+`https://*.trycloudflare.com` address where the live camera also works, but that URL changes on
+restart and the app is reachable from the internet while the tunnel is open.
+
 Alternatively, pay the same QR with ABA's official **ABA Simulator** app. The POS detects the
 verified payment by polling PayWay (and by webhook when `PAYWAY_CALLBACK_URL` is set). If that
 happens first, the manager page refuses the QR instead of paying it a second time.
 
-Live camera preview requires a secure `https://` page (or `localhost`). On a plain `http://` LAN
-address the **Open camera** button uses the phone's native camera app instead, so no browser
-camera permission is needed. If you use HTTPS and Safari says the camera permission was denied,
-check **Settings → Safari → Camera → Allow** and reload the page, or open the site directly in
-Safari/Chrome instead of an in-app browser. You can also tap **Upload QR photo**, type the short
-reference printed under the QR (for example `S94ad12f1d1`), or pick the receipt from the pending
-list.
+Live camera preview requires a secure `https://` page (or `localhost`); use the `https.ps1`
+address above for it. On the plain `http://` LAN address the **Open camera** button uses the
+phone's native camera app instead, so no browser camera permission is needed. If you use HTTPS and
+Safari says the camera permission was denied, check **Settings → Safari → Camera → Allow** and
+reload the page, or open the site directly in Safari/Chrome instead of an in-app browser. You can
+also tap **Upload QR photo**, type the short reference printed under the QR (for example
+`S94ad12f1d1`), or pick the receipt from the pending list.
 
 The simulator never trusts a browser-supplied amount or status: the backend loads the pending
 payment from the database, re-checks it with PayWay, closes the QR before recording the local
@@ -349,11 +379,13 @@ categories ─< products
 ```
 database/schema.sql          full MySQL schema + seed data
 backend/app/                 main.py, models.py, schemas.py, security.py, deps.py, money.py, payway.py, telegram.py, daily_report.py, reporting.py, report_excel.py, seed.py
+backend/scripts/             make_local_cert.py (local HTTPS certificate for phone camera)
 backend/app/routers/         auth, users, products, stock, sales, approvals, reports, logs, payments, simulator
 backend/tests/               unit tests (money / change calculation / PayWay / simulator / permissions)
 frontend/src/pages/          Login, Checkout, Sales, Approvals, Stock, Products, Reports, Users, Logs, Customers, EmployeeSales, PaywaySimulator
 frontend/src/components/     PaymentPanel (cash + PayWay QR), PaywayQr, Receipt (print)
 deploy.ps1                   native Windows build + start
+https.ps1                    local HTTPS sidecar for live phone camera scanning
 stop.ps1                     stop the native app on port 8000
 public.ps1                   temporary public HTTPS tunnel
 docker-compose.yml           MySQL + backend + nginx frontend

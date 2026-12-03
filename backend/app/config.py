@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     PRODUCT_IMAGE_DIR: str = "uploads/products"
     # Sign-in and audit rows older than this many days are removed automatically.
     LOG_RETENTION_DAYS: int = 7
+    # Set false on a secondary process (for example the HTTPS phone sidecar)
+    # so scheduled jobs run only once.
+    BACKGROUND_JOBS_ENABLED: bool = True
 
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_CHAT_ID: str = ""
