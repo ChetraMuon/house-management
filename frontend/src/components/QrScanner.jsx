@@ -106,13 +106,16 @@ export default function QrScanner({ onScan, disabled = false }) {
   const start = async () => {
     setError("");
     if (!canUseLiveCamera) {
-      if (!isSecurePage) {
+      if (window.location.protocol !== "https:") {
         // The live preview only exists on a secure origin. Send the phone to
         // the HTTPS sidecar instead of falling back to a photo.
         window.location.assign(secureScanUrl);
       } else {
+        // The page itself is secure but the origin is not trusted (for example
+        // a certificate the phone has not installed yet). Navigating again to
+        // the same address would just reload the warning, so explain instead.
         setError(
-          "This browser cannot open the live camera. Use Safari or Chrome, or upload a QR photo below.",
+          "This page is not accepted as a secure page yet. Install the phone certificate from the hint below, then reload and try again. You can also upload a QR photo or type the reference below.",
         );
       }
       return;
