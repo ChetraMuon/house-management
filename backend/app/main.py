@@ -1,18 +1,20 @@
 import asyncio
 import logging
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import database, models
 from .config import settings
 from .daily_report import daily_report_loop
 from .database import init_db
 from .deps import client_info
+from .payment_expiry import payment_expiry_loop
 from .retention import purge_expired_logs, retention_loop
 from .routers import (
     approvals,
@@ -31,7 +33,31 @@ from .security import decode_token
 from .seed import ensure_seed_manager
 
 logger = logging.getLogger("house.audit")
-app = FastAPI(title="House Management System", version="1.0.0")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    with database.SessionLocal() as db:
+        ensure_seed_manager(db)
+        purge_expired_logs(db)
+
+    tasks = [
+        asyncio.create_task(retention_loop(), name="log-retention"),
+        asyncio.create_task(daily_report_loop(), name="daily-report"),
+        asyncio.create_task(payment_expiry_loop(), name="payway-expiry"),
+    ]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="House Management System", version="1.0.0", lifespan=lifespan)
 
 AUDIT_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # These requests are either already tracked as sign-in events, are read-only
@@ -105,30 +131,10 @@ async def audit_requests(request: Request, call_next):
     try:
         response = await call_next(request)
     except Exception:
-        _write_request_audit(request, 500)
+        await run_in_threadpool(_write_request_audit, request, 500)
         raise
-    _write_request_audit(request, response.status_code)
+    await run_in_threadpool(_write_request_audit, request, response.status_code)
     return response
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    init_db()
-    with database.SessionLocal() as db:
-        ensure_seed_manager(db)
-        purge_expired_logs(db)
-    app.state.retention_task = asyncio.create_task(retention_loop())
-    app.state.daily_report_task = asyncio.create_task(daily_report_loop())
-
-
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    for attr in ("retention_task", "daily_report_task"):
-        task = getattr(app.state, attr, None)
-        if task is not None:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
 
 
 for r in (auth, users, products, stock, sales, approvals, reports, logs, customers, payments, simulator):

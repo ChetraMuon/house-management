@@ -68,7 +68,13 @@ def get_threshold(db: Session) -> Decimal:
 def _load_sale(db: Session, sale_id: int, user: models.User) -> models.Sale:
     sale = db.scalar(
         select(models.Sale)
-        .options(selectinload(models.Sale.items), selectinload(models.Sale.payment), selectinload(models.Sale.approval))
+        .options(
+            selectinload(models.Sale.items),
+            selectinload(models.Sale.payment),
+            selectinload(models.Sale.approval),
+            selectinload(models.Sale.customer),
+            selectinload(models.Sale.cashier),
+        )
         .where(models.Sale.id == sale_id)
     )
     if sale is None:
@@ -108,8 +114,13 @@ def _lock_products(db: Session, sale: models.Sale) -> dict[int, models.Product]:
     }
 
 
-def _reserve_stock(db: Session, sale: models.Sale, user: models.User) -> None:
-    """Check and deduct stock in one place, used by cash and PayWay checkout."""
+def _reserve_stock(db: Session, sale: models.Sale, user: models.User) -> list[tuple[str, int, int, int]]:
+    """Check and deduct stock in one place, used by cash and PayWay checkout.
+
+    Returns the information needed for Telegram alerts. Callers must send them
+    only after the database transaction commits, so a rolled-back sale never
+    produces a false "stock out" message.
+    """
     locked = _lock_products(db, sale)
     for item in sale.items:
         product = locked.get(item.product_id)
@@ -120,6 +131,7 @@ def _reserve_stock(db: Session, sale: models.Sale, user: models.User) -> None:
                 409,
                 f"Not enough stock for {product.name}: have {product.stock_qty}, need {item.quantity}",
             )
+    notices: list[tuple[str, int, int, int]] = []
     for item in sale.items:
         product = locked[item.product_id]
         before = product.stock_qty
@@ -129,15 +141,23 @@ def _reserve_stock(db: Session, sale: models.Sale, user: models.User) -> None:
             qty_before=before, qty_after=product.stock_qty, reference=sale.receipt_no,
             sale_id=sale.id, created_by=user.id,
         ))
+        notices.append((product.name, item.quantity, product.stock_qty, product.min_stock))
+    return notices
+
+
+def _send_stock_out_notices(
+    notices: list[tuple[str, int, int, int]], sale: models.Sale, user: models.User,
+) -> None:
+    actor = user.full_name or user.username
+    for name, quantity, stock_qty, min_stock in notices:
         send_stock_notification(
-            "OUT", product.name, item.quantity, user.full_name or user.username,
-            total_stock=product.stock_qty, reference=sale.receipt_no,
+            "OUT", name, quantity, actor,
+            total_stock=stock_qty, reference=sale.receipt_no,
             note=f"Sale {sale.receipt_no}",
         )
-        if product.stock_qty <= product.min_stock:
+        if stock_qty <= min_stock:
             send_low_stock_notification(
-                product.name, product.stock_qty, product.min_stock,
-                user.full_name or user.username, reference=sale.receipt_no,
+                name, stock_qty, min_stock, actor, reference=sale.receipt_no,
             )
 
 
@@ -170,14 +190,18 @@ def _release_reserved_stock(
     payment.stock_reserved = False
 
 
-def _safe_close_payway(tran_id: str | None) -> None:
-    """Best-effort invalidation of a pending PayWay QR."""
+def _safe_close_payway(tran_id: str | None) -> bool:
+    """Invalidate a pending PayWay QR. Returns False when PayWay could not
+    confirm that the old code is dead, so callers can refuse to replace it."""
     if not tran_id or not payway.enabled():
-        return
+        return True
     try:
         payway.close_transaction(tran_id)
-    except payway.PaywayError:
-        pass
+        return True
+    except payway.PaywayError as exc:
+        message = (exc.message or "").lower()
+        # Already gone is just as safe as a successful close.
+        return exc.code == "6" or "not found" in message or "closed" in message
 
 
 PAYMENT_LABELS = {"CASH": "Cash", "CARD": "Card", "TRANSFER": "Transfer"}
@@ -276,9 +300,10 @@ def _finalize_payway_sale(
     sale.status = "PAID"
     sale.paid_at = paid_at
 
+    notices: list[tuple[str, int, int, int]] = []
     if not payment.stock_reserved:
         try:
-            _reserve_stock(db, sale, user)
+            notices = _reserve_stock(db, sale, user)
             payment.stock_reserved = True
         except HTTPException:
             # The customer really paid. Keep the money record correct and
@@ -295,6 +320,7 @@ def _finalize_payway_sale(
     payment.provider_ref = payway.payment_reference(result)
     payment.raw_response = json.dumps(result)[:4000]
     db.commit()
+    _send_stock_out_notices(notices, sale, user)
     _notify_sale_paid(sale, user, "ABA QR")
     return True
 
@@ -360,7 +386,10 @@ def _sync_payway_payment(
     # Still pending. Only expire after the QR lifetime plus a short grace
     # period, so a slightly delayed payment is not released by mistake.
     if payment.expires_at and datetime.now() > payment.expires_at + PAYWAY_EXPIRY_GRACE:
-        _safe_close_payway(payment.provider_txn_id)
+        # Only release the reservation once PayWay confirms the QR is dead;
+        # otherwise the old code could still be scanned and the stock sold twice.
+        if not _safe_close_payway(payment.provider_txn_id):
+            return "PENDING"
         _release_reserved_stock(db, sale, payment, user, note="PayWay QR expired — stock restored")
         payment.status = "EXPIRED"
         payment.raw_response = json.dumps(result)[:4000]
@@ -410,7 +439,9 @@ def create_sale(data: schemas.SaleCreate, db: Session = Depends(get_db), user: m
 
     customer = ensure_customer_for_sale(db, data.customer_name, data.customer_phone)
     customer_name = (data.customer_name or "").strip() or (customer.full_name if customer else None)
-    needs_approval = total > get_threshold(db)
+    # Base the limit on the pre-discount subtotal. Otherwise a large sale could
+    # be discounted below the threshold and skip admin approval entirely.
+    needs_approval = subtotal > get_threshold(db)
     sale = models.Sale(
         receipt_no=f"TMP-{uuid4().hex[:12]}", customer_id=customer.id if customer else None,
         customer_name=customer_name, subtotal=subtotal, discount=discount, total=total,
@@ -457,7 +488,32 @@ def checkout(sale_id: int, data: schemas.CheckoutIn, db: Session = Depends(get_d
             "A QR payment is pending. Open QR payment and cancel it before taking another payment.",
         )
 
-    _reserve_stock(db, sale, user)
+    # Atomically claim the transition to PAID before touching stock. Two
+    # simultaneous checkout requests can no longer both reserve the same units.
+    paid_at = datetime.now()
+    conditions = [
+        models.Sale.id == sale_id,
+        models.Sale.status.in_(("READY", "APPROVED")),
+    ]
+    if sale.requires_approval:
+        conditions.append(models.Sale.status == "APPROVED")
+    claimed = db.execute(
+        update(models.Sale)
+        .where(*conditions)
+        .values(status="PAID", paid_at=paid_at)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if not claimed:
+        db.rollback()
+        raise HTTPException(409, "This sale was already paid or is no longer available for checkout")
+
+    sale.status = "PAID"
+    sale.paid_at = paid_at
+    try:
+        notices = _reserve_stock(db, sale, user)
+    except HTTPException:
+        db.rollback()
+        raise
 
     # payments.sale_id is unique, so reuse the row after a failed/expired
     # QR attempt instead of inserting a second one.
@@ -479,9 +535,8 @@ def checkout(sale_id: int, data: schemas.CheckoutIn, db: Session = Depends(get_d
     payment.expires_at = None
     payment.raw_response = None
 
-    sale.status = "PAID"
-    sale.paid_at = datetime.now()
     db.commit()
+    _send_stock_out_notices(notices, sale, user)
     _notify_sale_paid(sale, user, PAYMENT_LABELS.get(data.method, data.method.title()))
     return _load_sale(db, sale.id, user)
 
@@ -496,7 +551,11 @@ def cancel(sale_id: int, db: Session = Depends(get_db), user: models.User = Depe
 
     payment = sale.payment
     if payment and payment.status == "PENDING" and payment.provider == "PAYWAY":
-        _safe_close_payway(payment.provider_txn_id)
+        if not _safe_close_payway(payment.provider_txn_id):
+            raise HTTPException(
+                502,
+                "Could not close the PayWay QR, so the sale was not cancelled. Please retry.",
+            )
         _release_reserved_stock(db, sale, payment, user, note="Sale cancelled — stock restored")
         payment.status = "CANCELLED"
         payment.raw_response = None
@@ -563,10 +622,15 @@ def create_payway_qr(
                 raise HTTPException(502, exc.message)
             if state == "SUCCEEDED" or sale.status == "PAID":
                 raise HTTPException(409, "This sale has already been paid")
+        # Never generate a second payable QR until PayWay confirms the old one
+        # is dead, even if its stock reservation was already released.
+        if payment.provider_txn_id and not _safe_close_payway(payment.provider_txn_id):
+            raise HTTPException(
+                502,
+                "Could not close the previous QR at PayWay, so it might still be payable. "
+                "Please retry; no new QR was created.",
+            )
         if payment.stock_reserved:
-            # Make sure the previous QR can no longer be paid before its stock
-            # reservation is released and a replacement code is generated.
-            _safe_close_payway(payment.provider_txn_id)
             _release_reserved_stock(db, sale, payment, user, note="PayWay QR replaced — stock restored")
             db.commit()
 
@@ -586,7 +650,7 @@ def create_payway_qr(
         raise HTTPException(502, exc.message)
 
     try:
-        _reserve_stock(db, sale, user)
+        notices = _reserve_stock(db, sale, user)
     except HTTPException:
         _safe_close_payway(tran_id)
         raise
@@ -605,9 +669,12 @@ def create_payway_qr(
     payment.provider_qr = result.get("qrImage")
     payment.status = "PENDING"
     payment.stock_reserved = True
-    payment.expires_at = now + timedelta(minutes=lifetime)
+    # Measure the lifetime from immediately before the local record is saved,
+    # not from before the (possibly slow) PayWay network call.
+    payment.expires_at = datetime.now() + timedelta(minutes=lifetime)
     payment.raw_response = json.dumps(result)[:4000]
     db.commit()
+    _send_stock_out_notices(notices, sale, user)
     db.refresh(payment)
     return _qr_response(sale, payment)
 
@@ -685,7 +752,11 @@ def cancel_payway(
                 "sale": sale,
             }
         if payment.status == "PENDING":
-            _safe_close_payway(payment.provider_txn_id)
+            if not _safe_close_payway(payment.provider_txn_id):
+                raise HTTPException(
+                    502,
+                    "Could not close the PayWay QR. It may still be payable, so it was not cancelled. Please retry.",
+                )
             _release_reserved_stock(db, sale, payment, user, note="PayWay QR cancelled — stock restored")
             payment.status = "CANCELLED"
             payment.raw_response = None
@@ -709,7 +780,13 @@ def list_sales(
     user: models.User = Depends(get_current_user),
 ):
     stmt = (select(models.Sale)
-            .options(selectinload(models.Sale.items), selectinload(models.Sale.payment), selectinload(models.Sale.approval))
+            .options(
+                selectinload(models.Sale.items),
+                selectinload(models.Sale.payment),
+                selectinload(models.Sale.approval),
+                selectinload(models.Sale.customer),
+                selectinload(models.Sale.cashier),
+            )
             .order_by(models.Sale.id.desc()).limit(limit))
     if user.role == "emp":
         stmt = stmt.where(models.Sale.created_by == user.id)

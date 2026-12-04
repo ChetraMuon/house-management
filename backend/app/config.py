@@ -1,13 +1,24 @@
 from decimal import Decimal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_WEAK_SECRETS = {
+    "dev-secret-change-me",
+    "change-this-to-a-long-random-string",
+    "changeme",
+    "change-me",
+    "secret",
+    "secret-key",
+    "your-secret-key",
+}
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     DATABASE_URL: str = "sqlite:///./house_management.db"
-    SECRET_KEY: str = "dev-secret-change-me"
+    SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
     CORS_ORIGINS: str = "http://localhost:5173"
@@ -16,8 +27,15 @@ class Settings(BaseSettings):
     # Sign-in and audit rows older than this many days are removed automatically.
     LOG_RETENTION_DAYS: int = 7
 
+    # Basic in-process brute-force protection for POST /auth/login.
+    LOGIN_MAX_ATTEMPTS: int = 5
+    LOGIN_LOCKOUT_MINUTES: int = 15
+
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_CHAT_ID: str = ""
+    # Send alerts from a small worker pool so a slow Telegram API never holds
+    # a request or a database transaction open.
+    TELEGRAM_BACKGROUND_SENDS: bool = True
 
     # Daily sales report sent to Telegram at the configured local time.
     DAILY_REPORT_ENABLED: bool = True
@@ -42,8 +60,19 @@ class Settings(BaseSettings):
     PAYWAY_SIMULATOR_ENABLED: bool = False
 
     SEED_MANAGER_USERNAME: str = "manager"
-    SEED_MANAGER_PASSWORD: str = "ChangeMe123!"
+    SEED_MANAGER_PASSWORD: str = ""
     SEED_MANAGER_NAME: str = "Store Manager"
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def _validate_secret_key(cls, value: str) -> str:
+        secret = value.strip()
+        if len(secret) < 32 or secret.lower() in _WEAK_SECRETS:
+            raise ValueError(
+                "SECRET_KEY must be a random string of at least 32 characters; "
+                "generate one with: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+            )
+        return secret
 
     @property
     def cors_list(self) -> list[str]:

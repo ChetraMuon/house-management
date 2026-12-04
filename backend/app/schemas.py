@@ -24,6 +24,7 @@ class UserOut(ORM):
     email: str | None = None
     role: Role
     is_active: bool
+    must_change_password: bool = False
     created_at: datetime
 
 

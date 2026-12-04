@@ -22,6 +22,10 @@ class User(Base):
     role: Mapped[str] = mapped_column(Enum(*ROLES, name="role"), default="emp")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # Incremented whenever the password changes, so old tokens stop working.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Seeded/temporary passwords must be replaced on first use.
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -57,16 +61,16 @@ class StockMovement(Base):
     __tablename__ = "stock_movements"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
     movement_type: Mapped[str] = mapped_column(Enum("IN", "OUT", "ADJUST", "SALE", name="movement_type"))
     quantity: Mapped[int] = mapped_column(Integer)
     qty_before: Mapped[int] = mapped_column(Integer)
     qty_after: Mapped[int] = mapped_column(Integer)
     reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    sale_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sale_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
     product: Mapped["Product"] = relationship()
     user: Mapped["User"] = relationship()
@@ -97,11 +101,12 @@ class Sale(Base):
     status: Mapped[str] = mapped_column(
         Enum("READY", "PENDING_APPROVAL", "APPROVED", "REJECTED", "PAID", "CANCELLED", name="sale_status"),
         default="READY",
+        index=True,
     )
     requires_approval: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
     items: Mapped[list["SaleItem"]] = relationship(cascade="all, delete-orphan")
     payment: Mapped["Payment | None"] = relationship(uselist=False)
@@ -118,8 +123,8 @@ class SaleItem(Base):
     __tablename__ = "sale_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
     product_name: Mapped[str] = mapped_column(String(150))
     unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     quantity: Mapped[int] = mapped_column(Integer)
@@ -141,15 +146,16 @@ class Payment(Base):
     # Online gateway (ABA PayWay QR) fields. Cash / manual card / manual
     # transfer rows keep status SUCCEEDED and leave the provider fields null.
     provider: Mapped[str | None] = mapped_column(String(30), nullable=True)
-    provider_txn_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    provider_txn_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     provider_ref: Mapped[str | None] = mapped_column(String(60), nullable=True)
     provider_qr: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         Enum("PENDING", "SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED", name="payment_status"),
         default="SUCCEEDED",
+        index=True,
     )
     stock_reserved: Mapped[bool] = mapped_column(Boolean, default=False)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     raw_response: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
@@ -159,10 +165,12 @@ class Approval(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), unique=True)
     requested_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    status: Mapped[str] = mapped_column(Enum("PENDING", "APPROVED", "REJECTED", name="approval_status"), default="PENDING")
+    status: Mapped[str] = mapped_column(
+        Enum("PENDING", "APPROVED", "REJECTED", name="approval_status"), default="PENDING", index=True,
+    )
     decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     requester: Mapped["User"] = relationship(foreign_keys=[requested_by])
@@ -175,10 +183,10 @@ class LoginLog(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     username: Mapped[str] = mapped_column(String(50))
-    event: Mapped[str] = mapped_column(Enum("LOGIN", "LOGOUT", "LOGIN_FAILED", name="login_event"))
+    event: Mapped[str] = mapped_column(Enum("LOGIN", "LOGOUT", "LOGIN_FAILED", name="login_event"), index=True)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
 class AuditLog(Base):
@@ -192,7 +200,7 @@ class AuditLog(Base):
     entity: Mapped[str] = mapped_column(String(40))
     entity_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
 class Setting(Base):

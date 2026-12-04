@@ -56,6 +56,7 @@ function Layout() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [simulatorEnabled, setSimulatorEnabled] = useState(false);
   const location = useLocation();
+  const mustChangePassword = !!user?.must_change_password;
 
   useEffect(() => {
     setMenuOpen(false);
@@ -172,7 +173,11 @@ function Layout() {
         </main>
       </div>
 
-      {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} />}
+      {mustChangePassword ? (
+        <ChangePasswordModal forced onClose={() => {}} />
+      ) : (
+        passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} />
+      )}
     </div>
   );
 }

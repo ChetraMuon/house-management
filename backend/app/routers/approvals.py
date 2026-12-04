@@ -6,10 +6,9 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import models, schemas
-from ..config import settings
 from ..database import get_db
 from ..deps import audit, require_roles
 from ..telegram import send_approval_notification
@@ -21,8 +20,16 @@ viewers = require_roles("admin", "manager")
 
 @router.get("", response_model=list[schemas.ApprovalRow])
 def list_approvals(status: str | None = None, db: Session = Depends(get_db), _=Depends(viewers)):
-    stmt = (select(models.Approval, models.Sale).join(models.Sale, models.Sale.id == models.Approval.sale_id)
-            .order_by(models.Approval.id.desc()).limit(300))
+    stmt = (
+        select(models.Approval, models.Sale)
+        .join(models.Sale, models.Sale.id == models.Approval.sale_id)
+        .options(
+            selectinload(models.Approval.requester),
+            selectinload(models.Approval.decider),
+        )
+        .order_by(models.Approval.id.desc())
+        .limit(300)
+    )
     if status:
         stmt = stmt.where(models.Approval.status == status)
     rows = []
@@ -54,14 +61,16 @@ def _decide(db: Session, approval_id: int, admin: models.User, approve: bool, no
           f"{sale.receipt_no} total={sale.total}",
           request=request, username=admin.username)
     db.commit()
-    if sale.total >= settings.APPROVAL_THRESHOLD:
-        send_approval_notification(
-            "APPROVED" if approve else "REJECTED",
-            sale.receipt_no,
-            sale.total,
-            admin.full_name or admin.username,
-            note,
-        )
+    # Every approval row represents a sale that crossed the threshold, so the
+    # alert should not depend on the environment default (which can drift from
+    # the threshold stored in the settings table).
+    send_approval_notification(
+        "APPROVED" if approve else "REJECTED",
+        sale.receipt_no,
+        sale.total,
+        admin.full_name or admin.username,
+        note,
+    )
     return {"approval_id": ap.id, "sale_id": sale.id, "status": ap.status}
 
 

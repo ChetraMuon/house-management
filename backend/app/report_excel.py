@@ -53,6 +53,14 @@ def _money(value) -> float:
     return float(value or 0)
 
 
+def _safe_text(value) -> str:
+    """Keep spreadsheet formulas from being injected through product names."""
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + text
+    return text
+
+
 def _summary_sheet(ws, day: date, summary: dict, generated_at: datetime) -> None:
     _write_title(ws, "DAILY SALES REPORT", 3)
     ws["A3"] = "Date"
@@ -121,7 +129,7 @@ def _products_sheet(ws, products: list[dict]) -> None:
 
     row = 4
     for product in products:
-        ws.cell(row=row, column=1, value=product["name"])
+        ws.cell(row=row, column=1, value=_safe_text(product["name"]))
         ws.cell(row=row, column=2, value=int(product["qty"]))
         amount = ws.cell(row=row, column=3, value=_money(product["amount"]))
         amount.number_format = MONEY_FORMAT
@@ -147,7 +155,7 @@ def _low_stock_sheet(ws, low_stock: tuple[int, list[tuple[str, int, int]]] | Non
     total, items = low_stock or (0, [])
     row = 4
     for name, stock_qty, min_stock in items:
-        ws.cell(row=row, column=1, value=name)
+        ws.cell(row=row, column=1, value=_safe_text(name))
         ws.cell(row=row, column=2, value=int(stock_qty))
         ws.cell(row=row, column=3, value=int(min_stock))
         ws.cell(row=row, column=4, value=max(int(min_stock) - int(stock_qty), 0))

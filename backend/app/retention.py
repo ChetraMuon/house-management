@@ -43,6 +43,9 @@ async def retention_loop() -> None:
     while True:
         await asyncio.sleep(RETENTION_INTERVAL_SECONDS)
         try:
-            purge_expired_logs()
+            # SQLite/MySQL access is synchronous; keep it off the event loop.
+            await asyncio.to_thread(purge_expired_logs)
+        except asyncio.CancelledError:
+            raise
         except Exception:  # never let cleanup stop the background task
             logger.exception("Automatic log retention failed")

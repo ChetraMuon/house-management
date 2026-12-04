@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .. import models, payway, schemas
 from ..config import settings
@@ -52,8 +53,11 @@ async def payway_webhook(request: Request, db: Session = Depends(get_db)):
 
     try:
         # Force a fresh check: the payment may be locally cancelled/expired
-        # even though the customer paid just before the QR was closed.
-        state = _sync_payway_payment(db, sale, payment, user, force=True)
+        # even though the customer paid just before the QR was closed. The
+        # PayWay client is synchronous, so run it off the event loop.
+        state = await run_in_threadpool(
+            _sync_payway_payment, db, sale, payment, user, force=True
+        )
     except payway.PaywayError as exc:
         # Ask PayWay to retry the callback rather than accepting an
         # unverified "paid" notification.

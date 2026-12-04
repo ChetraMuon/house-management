@@ -1,8 +1,24 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import httpx
 
 from .config import settings
+
+# Alerts are fire-and-forget in production: a slow Telegram API must not hold
+# a checkout request or a database row lock open. Tests disable the pool so
+# they can assert the HTTP call synchronously.
+_alert_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="telegram-alert")
+
+
+def _dispatch(send, *args, **kwargs) -> bool:
+    if not settings.TELEGRAM_BACKGROUND_SENDS:
+        return send(*args, **kwargs)
+    try:
+        _alert_pool.submit(send, *args, **kwargs)
+        return True
+    except RuntimeError:
+        return False
 
 
 def _send_telegram_message(text: str, chat_id: str | None = None) -> bool:
@@ -142,7 +158,8 @@ def send_sale_paid_notification(
     customer_phone: str | None = None,
     paid_at: datetime | None = None,
 ) -> bool:
-    return _send_telegram_message(
+    return _dispatch(
+        _send_telegram_message,
         build_sale_paid_message(
             receipt_no,
             total,
@@ -151,7 +168,7 @@ def send_sale_paid_notification(
             customer_name,
             customer_phone,
             paid_at,
-        )
+        ),
     )
 
 
@@ -164,14 +181,21 @@ def send_stock_notification(
     reference: str | None = None,
     note: str | None = None,
 ) -> bool:
-    return _send_telegram_message(
-        build_stock_message(action, product_name, quantity, actor_name, total_stock, reference, note)
+    return _dispatch(
+        _send_telegram_message,
+        build_stock_message(action, product_name, quantity, actor_name, total_stock, reference, note),
     )
 
 
 def send_low_stock_notification(product_name: str, stock_qty: int, min_stock: int, actor_name: str | None = None, reference: str | None = None) -> bool:
-    return _send_telegram_message(build_low_stock_message(product_name, stock_qty, min_stock, actor_name, reference))
+    return _dispatch(
+        _send_telegram_message,
+        build_low_stock_message(product_name, stock_qty, min_stock, actor_name, reference),
+    )
 
 
 def send_approval_notification(decision: str, receipt_no: str, total: int | float, admin_name: str, note: str | None = None) -> bool:
-    return _send_telegram_message(build_approval_message(decision, receipt_no, total, admin_name, note))
+    return _dispatch(
+        _send_telegram_message,
+        build_approval_message(decision, receipt_no, total, admin_name, note),
+    )

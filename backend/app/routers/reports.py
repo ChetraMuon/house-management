@@ -10,7 +10,7 @@ from datetime import date
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import models
 from ..database import get_db
@@ -24,6 +24,14 @@ staff = require_roles("manager", "admin")
 def _scope(user: models.User, user_id: int | None) -> int | None:
     """emp is always limited to own data; manager/admin may filter by user."""
     return user.id if user.role == "emp" else user_id
+
+
+def _csv_safe(value) -> str:
+    """Prevent customer/product names from becoming spreadsheet formulas."""
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + text
+    return text
 
 
 @router.get("/daily")
@@ -43,8 +51,12 @@ def sales_range(start: date, end: date, user_id: int | None = None,
 def sales_csv(start: date, end: date, user_id: int | None = None,
               db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     s, e = bounds(start, end)
-    stmt = (select(models.Sale).where(models.Sale.status == "PAID", models.Sale.paid_at >= s, models.Sale.paid_at < e)
-            .order_by(models.Sale.paid_at))
+    stmt = (
+        select(models.Sale)
+        .options(selectinload(models.Sale.payment), selectinload(models.Sale.cashier))
+        .where(models.Sale.status == "PAID", models.Sale.paid_at >= s, models.Sale.paid_at < e)
+        .order_by(models.Sale.paid_at)
+    )
     scoped = _scope(user, user_id)
     if scoped:
         stmt = stmt.where(models.Sale.created_by == scoped)
@@ -53,9 +65,12 @@ def sales_csv(start: date, end: date, user_id: int | None = None,
     w.writerow(["receipt_no", "paid_at", "cashier", "customer", "subtotal", "discount", "total", "method", "received", "change"])
     for sale in db.scalars(stmt).all():
         p = sale.payment
-        w.writerow([sale.receipt_no, sale.paid_at, sale.cashier.full_name, sale.customer_name or "",
+        w.writerow([_csv_safe(sale.receipt_no), sale.paid_at,
+                    _csv_safe(sale.cashier.full_name if sale.cashier else ""),
+                    _csv_safe(sale.customer_name or ""),
                     sale.subtotal, sale.discount, sale.total,
-                    p.method if p else "", p.amount_received if p else "", p.change_given if p else ""])
+                    _csv_safe(p.method if p else ""),
+                    p.amount_received if p else "", p.change_given if p else ""])
     buf.seek(0)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="sales_{start}_{end}.csv"'})

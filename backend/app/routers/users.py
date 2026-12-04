@@ -42,6 +42,7 @@ def create_employee(
         email=email,
         role="emp",
         created_by=manager.id,
+        must_change_password=True,
     )
     db.add(user)
     try:
@@ -66,6 +67,10 @@ def update_employee(
     user = db.get(models.User, user_id)
     if user is None:
         raise HTTPException(404, "User not found")
+    if user.role == "manager":
+        # Managers must not be able to reset each other's password and then
+        # act as that person; self-service uses /auth/change-password.
+        raise HTTPException(403, "Manager accounts can only be changed by their owner")
 
     if data.username is not None:
         username = data.username.strip().lower()
@@ -88,6 +93,8 @@ def update_employee(
 
     if data.password is not None:
         user.password_hash = hash_password(data.password)
+        user.token_version = int(user.token_version or 0) + 1
+        user.must_change_password = True
 
     audit(db, manager.id, "USER_UPDATED", "user", user.id, f"username={user.username}",
           request=request, username=manager.username)
@@ -129,6 +136,8 @@ def set_active(
         raise HTTPException(404, "User not found")
     if user.id == manager.id:
         raise HTTPException(400, "You cannot deactivate yourself")
+    if user.role == "manager":
+        raise HTTPException(403, "Managers cannot deactivate another manager")
     user.is_active = data.is_active
     audit(db, manager.id, "USER_ACTIVE_CHANGED", "user", user.id, f"is_active={data.is_active}",
           request=request, username=manager.username)

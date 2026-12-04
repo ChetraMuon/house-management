@@ -10,7 +10,11 @@ from .security import decode_token
 bearer = HTTPBearer(auto_error=False)
 
 
+_PASSWORD_CHANGE_PATHS = {"/api/auth/me", "/api/auth/logout", "/api/auth/change-password"}
+
+
 def get_current_user(
+    request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ) -> models.User:
@@ -25,6 +29,17 @@ def get_current_user(
     user = db.get(models.User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User inactive or not found")
+
+    # Changing the password bumps token_version, which revokes every old token
+    # immediately (including tokens still valid by expiry).
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired; please sign in again")
+
+    if user.must_change_password and request.url.path not in _PASSWORD_CHANGE_PATHS:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "You must change your password before continuing",
+        )
     return user
 
 

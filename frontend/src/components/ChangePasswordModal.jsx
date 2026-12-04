@@ -2,7 +2,7 @@ import { useState } from "react";
 import api, { errMsg } from "../api";
 import Icon from "./Icon.jsx";
 
-export default function ChangePasswordModal({ onClose }) {
+export default function ChangePasswordModal({ onClose, forced = false }) {
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -43,21 +43,42 @@ export default function ChangePasswordModal({ onClose }) {
             <span className="eyebrow">Account security</span>
             <h3 id="password-title">Change password</h3>
           </div>
-          <button className="icon-button" type="button" onClick={onClose} aria-label="Close">
-            <Icon name="close" />
-          </button>
+          {!forced && (
+            <button className="icon-button" type="button" onClick={onClose} aria-label="Close">
+              <Icon name="close" />
+            </button>
+          )}
         </div>
 
         {done ? (
           <>
             <div className="alert ok">Your password has been updated.</div>
-            <p className="small">Keep it somewhere safe. Existing sessions stay signed in until they expire.</p>
+            <p className="small">
+              For safety, every existing session has been signed out. Please sign in again
+              with your new password.
+            </p>
             <div className="modal-actions">
-              <button className="primary" type="button" onClick={onClose}>Done</button>
+              <button
+                className="primary"
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem("token");
+                  localStorage.removeItem("user");
+                  window.location.href = "/login";
+                }}
+              >
+                Sign in again
+              </button>
             </div>
           </>
         ) : (
-          <form onSubmit={submit}>
+          <>
+            {forced && (
+              <div className="alert warn">
+                This account is using a temporary password. Choose a new password to continue.
+              </div>
+            )}
+            <form onSubmit={submit}>
             <div className="field">
               <label htmlFor="old-password">Current password</label>
               <input
@@ -97,10 +118,13 @@ export default function ChangePasswordModal({ onClose }) {
             </div>
             {error && <div className="alert error">{error}</div>}
             <div className="modal-actions">
-              <button type="button" onClick={onClose}>Cancel</button>
+              {!forced && (
+                <button type="button" onClick={onClose}>Cancel</button>
+              )}
               <button className="primary" disabled={busy}>{busy ? "Updating…" : "Update password"}</button>
             </div>
-          </form>
+            </form>
+          </>
         )}
       </div>
     </div>

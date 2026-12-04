@@ -1,14 +1,28 @@
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from .config import settings
 
-connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
+_is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+connect_args = {"check_same_thread": False} if _is_sqlite else {}
 engine = create_engine(
     settings.DATABASE_URL,
-    pool_pre_ping=not settings.DATABASE_URL.startswith("sqlite"),
+    pool_pre_ping=not _is_sqlite,
     pool_recycle=3600,
     connect_args=connect_args,
 )
+
+if _is_sqlite:
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        """Make SQLite enforce foreign keys and survive short write contention."""
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -65,8 +79,36 @@ def _migrate_schema() -> None:
                     "WHERE username IS NULL AND actor_id IS NOT NULL"
                 ))
 
+        if "users" in tables:
+            user_columns = {column["name"] for column in inspector.get_columns("users")}
+            if "token_version" not in user_columns:
+                conn.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
+            if "must_change_password" not in user_columns:
+                conn.execute(text("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0"))
+
     if not settings.DATABASE_URL.startswith("sqlite"):
         return
+
+    # create_all() only adds indexes to fresh databases. Keep existing SQLite
+    # installs in step with the model indexes without duplicating them.
+    index_columns = {
+        "sales": ("created_by", "created_at", "paid_at", "status"),
+        "sale_items": ("sale_id", "product_id"),
+        "payments": ("provider_txn_id", "status", "expires_at"),
+        "approvals": ("status", "requested_at"),
+        "stock_movements": ("product_id", "sale_id", "created_at"),
+        "login_logs": ("event", "created_at"),
+        "audit_logs": ("created_at",),
+    }
+    with engine.begin() as conn:
+        for table, columns in index_columns.items():
+            if table not in tables:
+                continue
+            for column in columns:
+                conn.execute(text(
+                    f'CREATE INDEX IF NOT EXISTS "ix_{table}_{column}" '
+                    f'ON "{table}" ("{column}")'
+                ))
 
     with SessionLocal() as db:
         legacy_sales = db.scalars(

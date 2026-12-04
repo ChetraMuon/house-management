@@ -25,13 +25,25 @@ management = require_roles("manager", "admin")
 def list_customers(
     phone: str | None = Query(default=None),
     db: Session = Depends(get_db),
-    _=Depends(management),
+    user: models.User = Depends(get_current_user),
 ):
-    stmt = select(models.Customer).order_by(models.Customer.created_at.desc())
     normalized_phone = normalize_customer_phone(phone)
     if normalized_phone:
-        stmt = stmt.where(models.Customer.phone == normalized_phone)
-    return db.scalars(stmt).all()
+        # Cashiers need this exact-match lookup to auto-fill a returning
+        # customer on the checkout screen.
+        stmt = (
+            select(models.Customer)
+            .where(models.Customer.phone == normalized_phone)
+            .order_by(models.Customer.created_at.desc())
+        )
+        return db.scalars(stmt).all()
+
+    # Employees must not be able to browse the customer list.
+    if user.role == "emp":
+        raise HTTPException(403, "Enter a phone number to look up a customer")
+    return db.scalars(
+        select(models.Customer).order_by(models.Customer.created_at.desc())
+    ).all()
 
 
 @router.get("/{customer_id}/history", response_model=schemas.CustomerHistoryOut)
